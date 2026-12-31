@@ -1,5 +1,7 @@
 # T3 Tracker
 
+[![Downloads](https://img.shields.io/github/downloads/GavoTrav/t3-tracker/total)](https://github.com/GavoTrav/t3-tracker/releases/latest)
+
 A small Windows tray panel showing your open and working [T3 Code](https://github.com/pingdotgg/t3code)
 threads, and the project each one is on. Click the icon by the clock to look. It never sends notifications.
 
