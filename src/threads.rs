@@ -44,6 +44,7 @@ impl State {
 }
 
 pub struct Thread {
+    pub id: String,
     pub project: String,
     pub title: String,
     pub state: State,
@@ -85,6 +86,17 @@ pub fn now() -> i64 {
 
 fn home() -> PathBuf {
     std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default()
+}
+
+pub fn thread_link(id: &str) -> Option<String> {
+    let environment = std::fs::read_to_string(t3_home().join("userdata/environment-id")).ok()?;
+    let environment = environment.trim();
+    for part in [environment, id] {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
+            return None;
+        }
+    }
+    Some(format!("t3code://threads/{environment}/{id}"))
 }
 
 fn t3_home() -> PathBuf {
@@ -419,7 +431,7 @@ fn state_of(db: &Connection, thread: &str, info: &Value) -> rusqlite::Result<(St
     })
 }
 
-/// Every open thread (not settled, archived or snoozed), newest first.
+/// Every open thread (not settled, archived or snoozed).
 fn read(file: &Path) -> rusqlite::Result<Vec<Thread>> {
     let db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
     db.busy_timeout(Duration::from_secs(2))?;
@@ -473,10 +485,18 @@ fn read(file: &Path) -> rusqlite::Result<Vec<Thread>> {
             [&id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        threads.push(Thread { project, title, state, since, detail, helpers, helpers_done: helpers - unfinished });
+        threads.push(Thread { id, project, title, state, since, detail, helpers, helpers_done: helpers - unfinished });
     }
-    threads.sort_by_key(|t| std::cmp::Reverse(t.since));
     Ok(threads)
+}
+
+pub fn sort_threads(threads: &mut [Thread], display: crate::settings::Display) {
+    let recent = now() - 60 * 60 * 1000;
+    threads.sort_by_key(|t| {
+        let priority = !display.chronological && t.state == State::Done && t.since.is_some_and(|end| end >= recent);
+        let time = if display.longest_first && t.state.busy() { t.since.map(i64::saturating_neg) } else { t.since };
+        (t.state.busy() == display.bottom, !priority, std::cmp::Reverse(time))
+    });
 }
 
 pub fn load() -> Load {
@@ -493,6 +513,7 @@ pub fn load() -> Load {
 /// Made-up threads for `--demo` and the README picture, so no real ones are ever shown.
 pub fn demo() -> Load {
     let thread = |project: &str, title: &str, state, minutes: i64, detail: &str, helpers, helpers_done| Thread {
+        id: String::new(),
         project: project.into(),
         title: title.into(),
         state,

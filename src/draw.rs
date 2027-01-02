@@ -14,7 +14,7 @@ pub const HEAD: f32 = 56.0;
 /// The pin button: left, top, right, bottom.
 pub const PIN: [f32; 4] = [300.0, 14.0, 328.0, 42.0];
 const CARD_H: f32 = 76.0;
-const SECTION_H: f32 = 38.0;
+const SECTION_H: f32 = 30.0;
 
 const BG: u32 = 0x17181c;
 const CARD: u32 = 0x23252b;
@@ -43,31 +43,65 @@ pub enum Content {
 
 pub struct View<'a> {
     pub content: &'a Content,
-    pub folded: bool,
+    pub folded: [bool; 3],
+    pub display: crate::settings::Display,
     pub scroll: f32,
     pub pinned: bool,
     pub hover_pin: bool,
 }
 
-/// Height of everything below the header.
-pub fn body_height(content: &Content, folded: bool) -> f32 {
-    match content {
-        Content::Threads(threads) if !threads.is_empty() => {
-            let busy = threads.iter().filter(|t| t.state.busy()).count();
-            let cards = threads.len() - if folded { busy } else { 0 };
-            10.0 + CARD_H * cards as f32 + if busy > 0 { SECTION_H } else { 0.0 }
+const LABELS: [&str; 3] = ["Working", "Done", "Other"];
+
+fn group(t: &Thread) -> usize {
+    if t.state.busy() { 0 } else if t.state == State::Done { 1 } else { 2 }
+}
+
+// Preserve the first appearance of each section in the sorted list.
+fn sections(threads: &[Thread], folded: [bool; 3]) -> impl Iterator<Item = (usize, f32, usize)> {
+    let mut counts = [0usize; 3];
+    let mut order = [0usize; 3];
+    let mut len = 0;
+    for t in threads {
+        let i = group(t);
+        if counts[i] == 0 {
+            order[len] = i;
+            len += 1;
         }
+        counts[i] += 1;
+    }
+    let mut y = 4.0;
+    order.into_iter().take(len).map(move |i| {
+        let top = y;
+        y += SECTION_H + if folded[i] { 0.0 } else { counts[i] as f32 * CARD_H };
+        (i, top, counts[i])
+    })
+}
+
+pub fn body_height(content: &Content, folded: [bool; 3]) -> f32 {
+    match content {
+        Content::Threads(ts) if !ts.is_empty() => sections(ts, folded)
+            .map(|(i, _, n)| SECTION_H + if folded[i] { 0.0 } else { CARD_H * n as f32 }).sum::<f32>() + 10.0,
         Content::Message(..) => 84.0,
         _ => 70.0,
     }
 }
 
-/// Top and bottom of the Working heading, measured from the top of the list.
-pub fn fold_area(content: &Content) -> Option<(f32, f32)> {
-    let Content::Threads(threads) = content else { return None };
-    let open = threads.iter().filter(|t| !t.state.busy()).count();
-    let top = 4.0 + CARD_H * open as f32;
-    (open < threads.len()).then_some((top + 8.0, top + SECTION_H))
+pub fn heading_at(content: &Content, folded: [bool; 3], at: f32) -> Option<usize> {
+    let Content::Threads(ts) = content else { return None };
+    sections(ts, folded).find(|(_, y, _)| (*y..*y + SECTION_H).contains(&at)).map(|row| row.0)
+}
+
+pub fn card_at(content: &Content, folded: [bool; 3], (x, y): (f32, f32), scroll: f32) -> Option<&str> {
+    let Content::Threads(ts) = content else { return None };
+    if y < HEAD || !(12.0..328.0).contains(&x) { return None }
+    for (i, top, count) in sections(ts, folded) {
+        let offset = y - HEAD + scroll - top - SECTION_H;
+        if !folded[i] && (0.0..count as f32 * CARD_H).contains(&offset) && offset % CARD_H < 70.0 {
+            let t = ts.iter().filter(|t| group(t) == i).nth((offset / CARD_H) as usize)?;
+            return (!t.id.is_empty()).then_some(t.id.as_str());
+        }
+    }
+    None
 }
 
 fn age(since: Option<i64>) -> String {
@@ -202,22 +236,19 @@ impl Painter {
             }
             Content::Threads(threads) => threads,
         };
-        let mut y = top + 4.0;
-        for t in threads.iter().filter(|t| !t.state.busy()) {
-            self.card(target, y, height, t)?;
-            y += CARD_H;
-        }
-        let busy = threads.iter().filter(|t| t.state.busy()).count();
-        if busy > 0 {
-            fill(target, [12.0, y + 3.5, 328.0, y + 4.5], 0.0, TRACK)?;
-            self.text(target, 22.0, y + 22.0, 200.0, "Working", 12, Face::Bold, MUTED)?;
-            self.right(target, 298.0, y + 22.0, &busy.to_string(), 12, MUTED)?;
-            self.icon(target, 312.0, y + 22.5, if view.folded { "\u{e76c}" } else { "\u{e70d}" }, 9, MUTED)?;
-            y += SECTION_H;
-        }
-        for t in threads.iter().filter(|t| t.state.busy() && !view.folded) {
-            self.card(target, y, height, t)?;
-            y += CARD_H;
+        for (i, start, count) in sections(threads, view.folded) {
+            let y = top + start;
+            self.text(target, 22.0, y + 15.0, 200.0, LABELS[i], 12, Face::Bold, MUTED)?;
+            self.right(target, 298.0, y + 15.0, &count.to_string(), 12, MUTED)?;
+            self.icon(target, 312.0, y + 15.5, if view.folded[i] { "\u{e76c}" } else { "\u{e70d}" }, 9, MUTED)?;
+            if view.folded[i] { continue }
+            for (index, t) in threads.iter().filter(|t| group(t) == i).enumerate() {
+                let card_y = y + SECTION_H + index as f32 * CARD_H;
+                if index > 0 && t.state.busy() && view.display.show_lines {
+                    fill(target, [28.0, card_y - 3.5, W - 28.0, card_y - 2.5], 0.0, 0x414754)?;
+                }
+                self.card(target, card_y, height, t)?;
+            }
         }
 
         let (shown, full) = (height - HEAD, body_height(view.content, view.folded));
@@ -346,4 +377,31 @@ fn fill(target: &ID2D1HwndRenderTarget, [left, top, right, bottom]: [f32; 4], ra
         target.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: radius, radiusY: radius }, &brush);
     }
     Ok(())
+}
+
+#[test]
+fn section_clicks_follow_sort_scroll_and_folding() {
+    use crate::threads::{demo, sort_threads, Load};
+    let Load::Threads(mut threads) = demo() else { panic!() };
+    threads[1].id = "done".into();
+    threads[5].id = "longest".into();
+    for bottom in [false, true] {
+        sort_threads(&mut threads, crate::settings::Display { bottom, longest_first: true, ..Default::default() });
+        let list = Content::Threads(std::mem::take(&mut threads));
+        let first = if bottom { 1 } else { 0 };
+        let open = [false; 3];
+        let hit = |y, scroll, folded| card_at(&list, folded, (40.0, HEAD + y), scroll);
+        assert_eq!(heading_at(&list, open, 6.0), Some(first));
+        assert_eq!(hit(6.0, 0.0, open), None);
+        let y = 4.0 + SECTION_H;
+        assert_eq!(hit(y - 10.0, 10.0, open), Some(if bottom { "done" } else { "longest" }));
+        assert_eq!(hit(y + 71.0, 0.0, open), None);
+        let mut folded = open;
+        folded[first] = true;
+        assert_eq!(heading_at(&list, folded, y), Some(if bottom { 2 } else { 1 }));
+        assert_eq!(hit(y, 0.0, folded), None);
+        assert_eq!(body_height(&list, [true; 3]), 10.0 + 3.0 * SECTION_H);
+        let Content::Threads(ts) = list else { unreachable!() };
+        threads = ts;
+    }
 }

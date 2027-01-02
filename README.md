@@ -5,9 +5,11 @@
 A small Windows tray panel showing your open and working [T3 Code](https://github.com/pingdotgg/t3code)
 threads, and the project each one is on. Click the icon by the clock to look. It never sends notifications.
 
-![T3 Tracker](screenshot.png)
+| All sections expanded | Working collapsed |
+| --- | --- |
+| ![Working, Done and Other with example threads](screenshot.png) | ![Working collapsed to show finished threads and requests](screenshot-folded.png) |
 
-*The threads in this picture are made up.*
+*Both screenshots use fictional projects and threads from demo mode.*
 
 ## Install
 
@@ -28,7 +30,9 @@ To remove it, untick **Start with Windows**, quit, and delete the exe. Its setti
 - **Click the icon** to open or close the panel. Clicking elsewhere or pressing Esc also closes it.
 - **Pin** (top right) keeps it open and on top while you work.
 - **Drag the top** to move it. It stays where you put it. Double-click the top to send it back to the corner.
-- **Click Working** to fold that section away.
+- **Click a thread card** to open that conversation in T3 Code.
+- **Right-click a card or the tray icon** and choose **Display** to put Working at the top or bottom, toggle dividers, show the longest-running threads first, or turn off priority for recent finishes. Display settings persist across restarts.
+- **Click a section heading** to collapse or expand Working, Done, or Other. Other holds threads needing a reply, failed or stopped runs, and threads that have not started. Empty sections stay hidden.
 
 It lists every thread that isn't settled, archived or snoozed: whether it is working, waiting, needs you,
 failed, stopped or done, what it is doing now, and how many of its helpers (subagents) have finished.

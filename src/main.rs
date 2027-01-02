@@ -41,6 +41,12 @@ const MENU_PIN: usize = 2;
 const MENU_CORNER: usize = 3;
 const MENU_STARTUP: usize = 4;
 const MENU_QUIT: usize = 5;
+const MENU_TOP: usize = 6;
+const MENU_BOTTOM: usize = 7;
+const MENU_LINES: usize = 8;
+const MENU_LONGEST: usize = 9;
+const MENU_RECENT: usize = 10;
+const MENU_RESET: usize = 11;
 
 struct App {
     painter: Painter,
@@ -48,7 +54,7 @@ struct App {
     content: Content,
     demo: bool,
     loading: bool,
-    folded: bool,
+    folded: [bool; 3],
     scroll: f32,
     hover_pin: bool,
     moving: bool,
@@ -67,6 +73,8 @@ fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 }
 
 fn main() -> Result<()> {
+    // A tracker launched from an Electron terminal must open desktop links in GUI mode.
+    std::env::remove_var("ELECTRON_RUN_AS_NODE");
     let flags: Vec<String> = std::env::args().skip(1).collect();
     let demo = flags.iter().any(|f| f == "--demo");
     unsafe {
@@ -94,11 +102,11 @@ fn main() -> Result<()> {
         RegisterClassW(&class);
         let app = App {
             painter: Painter::new()?,
-            settings: if demo { Settings { pinned: true, place: None } } else { Settings::read() },
+            settings: if demo { Settings { pinned: true, place: None, display: Default::default() } } else { Settings::read() },
             content: Content::Loading,
             demo,
             loading: false,
-            folded: false,
+            folded: [false; 3],
             scroll: 0.0,
             hover_pin: false,
             moving: false,
@@ -188,7 +196,10 @@ fn loaded(window: HWND, result: Load) {
     with(|app| {
         app.loading = false;
         app.content = match result {
-            Load::Threads(threads) => Content::Threads(threads),
+            Load::Threads(mut threads) => {
+                threads::sort_threads(&mut threads, app.settings.display);
+                Content::Threads(threads)
+            }
             Load::NotRunning => {
                 Content::Message("Not running", "T3 Code isn't running", "Open it and your threads will show up here")
             }
@@ -298,13 +309,24 @@ fn change(window: HWND, f: impl FnOnce(&mut App)) {
 }
 
 fn tray_menu(window: HWND) {
-    let Some((pinned, moved)) = with(|app| (app.settings.pinned, app.settings.place.is_some())) else { return };
+    let Some((pinned, moved, display)) = with(|app| (app.settings.pinned, app.settings.place.is_some(), app.settings.display)) else { return };
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
         let tick = |on: bool| if on { MF_STRING | MF_CHECKED } else { MF_STRING };
         let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("Open"));
         let _ = AppendMenuW(menu, tick(pinned), MENU_PIN, w!("Pin (stay open)"));
         let _ = AppendMenuW(menu, if moved { MF_STRING } else { MF_GRAYED }, MENU_CORNER, w!("Move back to the corner"));
+        if let Ok(options) = CreatePopupMenu() {
+            let _ = AppendMenuW(options, tick(!display.bottom), MENU_TOP, w!("Working at top"));
+            let _ = AppendMenuW(options, tick(display.bottom), MENU_BOTTOM, w!("Working at bottom"));
+            let _ = AppendMenuW(options, MF_SEPARATOR, 0, None);
+            let _ = AppendMenuW(options, tick(display.show_lines), MENU_LINES, w!("Dividers between working threads"));
+            let _ = AppendMenuW(options, tick(display.longest_first), MENU_LONGEST, w!("Longest-running first"));
+            let _ = AppendMenuW(options, tick(!display.chronological), MENU_RECENT, w!("Prioritize finishes from the last hour"));
+            let _ = AppendMenuW(options, MF_SEPARATOR, 0, None);
+            let _ = AppendMenuW(options, MF_STRING, MENU_RESET, w!("Reset display settings"));
+            let _ = AppendMenuW(menu, MF_POPUP, options.0 as usize, w!("Display"));
+        }
         let _ = AppendMenuW(menu, tick(settings::starts_with_windows()), MENU_STARTUP, w!("Start with Windows"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("Quit"));
@@ -319,6 +341,20 @@ fn tray_menu(window: HWND) {
             MENU_PIN => change(window, |app| app.settings.pinned = !pinned),
             MENU_CORNER => change(window, |app| app.settings.place = None),
             MENU_STARTUP => settings::toggle_startup(),
+            choice @ MENU_TOP..=MENU_RESET => change(window, |app| {
+                let d = &mut app.settings.display;
+                match choice {
+                    MENU_TOP | MENU_BOTTOM => d.bottom = choice == MENU_BOTTOM,
+                    MENU_LINES => d.show_lines = !d.show_lines,
+                    MENU_LONGEST => d.longest_first = !d.longest_first,
+                    MENU_RECENT => d.chronological = !d.chronological,
+                    _ => *d = Default::default(),
+                }
+                if let Content::Threads(threads) = &mut app.content {
+                    threads::sort_threads(threads, *d);
+                }
+                app.scroll = 0.0;
+            }),
             MENU_QUIT => PostQuitMessage(0),
             _ => {}
         }
@@ -335,11 +371,9 @@ fn over_pin((x, y): (f32, f32)) -> bool {
     x >= PIN[0] && x < PIN[2] && y >= PIN[1] && y < PIN[3]
 }
 
-fn over_fold((_, y): (f32, f32)) -> bool {
-    with(|app| {
-        let at = y - HEAD + app.scroll;
-        y >= HEAD && draw::fold_area(&app.content).is_some_and(|(top, bottom)| at >= top && at < bottom)
-    }) == Some(true)
+fn over_fold((_, y): (f32, f32)) -> Option<usize> {
+    if y < HEAD { return None }
+    with(|app| draw::heading_at(&app.content, app.folded, y - HEAD + app.scroll)).flatten()
 }
 
 extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -352,6 +386,7 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
                     let view = View {
                         content: &app.content,
                         folded: app.folded,
+                        display: app.settings.display,
                         scroll: app.scroll,
                         pinned: app.settings.pinned,
                         hover_pin: app.hover_pin,
@@ -425,7 +460,9 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
                     dwHoverTime: 0,
                 };
                 let _ = TrackMouseEvent(&mut track);
-                let hand = hover || over_fold(at);
+                let hand = hover || over_fold(at).is_some() || with(|app| {
+                    draw::card_at(&app.content, app.folded, at, app.scroll).is_some()
+                }).unwrap_or(false);
                 if let Ok(cursor) = LoadCursorW(None, if hand { IDC_HAND } else { IDC_ARROW }) {
                     SetCursor(Some(cursor));
                 }
@@ -439,11 +476,22 @@ extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam:
                 let at = point(window, lparam);
                 if over_pin(at) {
                     change(window, |app| app.settings.pinned = !app.settings.pinned);
-                } else if over_fold(at) {
-                    with(|app| app.folded = !app.folded);
+                } else if let Some(i) = over_fold(at) {
+                    with(|app| app.folded[i] = !app.folded[i]);
                     place(window);
+                } else if let Some(id) = with(|app| {
+                    draw::card_at(&app.content, app.folded, at, app.scroll).map(str::to_owned)
+                }).flatten() {
+                    let opened = threads::thread_link(&id).is_some_and(|link| {
+                        let url = windows::core::HSTRING::from(link);
+                        ShellExecuteW(Some(window), w!("open"), &url, None, None, SW_SHOWNORMAL).0 as isize > 32
+                    });
+                    if !opened {
+                        MessageBoxW(Some(window), w!("Could not open this thread in T3 Code."), w!("T3 Tracker"), MB_ICONWARNING);
+                    }
                 }
             }
+            WM_RBUTTONUP => tray_menu(window),
             WM_MOUSEWHEEL => {
                 let notches = (wparam.0 >> 16) as i16 as f32 / 120.0;
                 with(|app| app.scroll -= notches * 60.0);

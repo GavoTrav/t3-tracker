@@ -7,7 +7,16 @@ use windows::Win32::System::Registry::*;
 const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const NAME: PCWSTR = w!("T3 Tracker");
 
+#[derive(Clone, Copy, Default)]
+pub struct Display {
+    pub bottom: bool,
+    pub show_lines: bool,
+    pub longest_first: bool,
+    pub chronological: bool,
+}
+
 pub struct Settings {
+    pub display: Display,
     pub pinned: bool,
     /// Top-left corner the panel was dragged to, in screen pixels.
     pub place: Option<(i32, i32)>,
@@ -22,14 +31,29 @@ impl Settings {
         let text = file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
         let saved: Value = serde_json::from_str(&text).unwrap_or_default();
         let number = |key: &str| saved[key].as_i64().and_then(|n| i32::try_from(n).ok());
-        Self { pinned: saved["pinned"] == true, place: number("x").zip(number("y")) }
+        Self {
+            pinned: saved["pinned"] == true,
+            place: number("x").zip(number("y")),
+            display: Display {
+                bottom: saved["workingBottom"] == true,
+                show_lines: saved["showLines"] == true,
+                longest_first: saved["longestFirst"] == true,
+                chronological: saved["chronological"] == true,
+            },
+        }
     }
 
     pub fn write(&self) {
         let Some(file) = file() else { return };
         let (x, y) = self.place.unzip();
         let _ = file.parent().map(std::fs::create_dir_all);
-        let _ = std::fs::write(file, json!({ "pinned": self.pinned, "x": x, "y": y }).to_string());
+        let _ = std::fs::write(file, json!({
+            "pinned": self.pinned, "x": x, "y": y,
+            "workingBottom": self.display.bottom,
+            "showLines": self.display.show_lines,
+            "longestFirst": self.display.longest_first,
+            "chronological": self.display.chronological,
+        }).to_string());
     }
 }
 
